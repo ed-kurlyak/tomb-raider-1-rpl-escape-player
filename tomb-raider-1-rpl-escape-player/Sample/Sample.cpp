@@ -1,3 +1,4 @@
+﻿
 #include <Windows.h>
 #include <iostream>
 #include <fstream>
@@ -75,6 +76,10 @@ struct RPLHeader
 	uint32_t spriteSize;
 };
 
+RPLHeader header = {};
+
+// одна запись каталога
+// количество записей каталога береться из заголовка
 struct RPLChunk
 {
 	uint64_t offset;
@@ -175,72 +180,58 @@ bool ReadAt(std::ifstream& file, uint64_t offset, uint8_t* data, size_t size)
 	return file.gcount() == static_cast<std::streamsize>(size);
 }
 
-bool GetHeaderValue(const std::vector<std::string>& lines, const std::string& key, uint32_t& value)
-{
-	for (const std::string& line : lines)
-	{
-		if (line.find(key) != std::string::npos)
-		{
-			char* end = nullptr;
-			unsigned long number = std::strtoul(line.c_str(), &end, 10);
-
-			if (end == line.c_str())
-			{
-				return false;
-			}
-
-			value = static_cast<uint32_t>(number);
-			return true;
-		}
-	}
-
-	return false;
-}
-
 bool ReadHeader(std::ifstream& file, RPLHeader& header)
 {
-	std::vector<std::string> lines;
 	std::string line;
-	bool foundEnd = false;
+	std::vector<uint32_t> values;
 
-	while (std::getline(file, line))
+	for (int i = 0; i < 21; i++)
 	{
-		lines.push_back(line);
-
-		if (line.find("(no keys)") != std::string::npos)
+		if (!std::getline(file, line))
 		{
-			foundEnd = true;
-			break;
+			std::cout << "ERROR: Cannot read header line " << i << "\n";
+			return false;
 		}
-	}
 
-	if (!foundEnd)
-	{
-		std::cout << "ERROR: Header end not found\n";
-		return false;
+		char* end = nullptr;
+		unsigned long number = std::strtoul(line.c_str(), &end, 10);
+
+		if (end != line.c_str())
+		{
+			values.push_back(static_cast<uint32_t>(number));
+		}
+		else
+		{
+			values.push_back(0);
+		}
 	}
 
 	std::cout << "Header end: " << file.tellg() << "\n\n";
 
-	if (!GetHeaderValue(lines, "video format", header.videoFormat)) return false;
-	if (!GetHeaderValue(lines, "x size in pixels", header.width)) return false;
-	if (!GetHeaderValue(lines, "y size in pixels", header.height)) return false;
-	if (!GetHeaderValue(lines, "bits per pixel", header.bitsPerPixel)) return false;
-	if (!GetHeaderValue(lines, "frames per second", header.fps)) return false;
+	if (values.size() != 21)
+	{
+		return false;
+	}
 
-	if (!GetHeaderValue(lines, "sound format", header.soundFormat)) return false;
-	if (!GetHeaderValue(lines, "Hz Samples", header.sampleRate)) return false;
-	if (!GetHeaderValue(lines, "channel", header.channels)) return false;
-	if (!GetHeaderValue(lines, "bits per sample", header.bitsPerSample)) return false;
+	header.videoFormat = values[4];
+	header.width = values[5];
+	header.height = values[6];
+	header.bitsPerPixel = values[7];
+	header.fps = values[8];
 
-	if (!GetHeaderValue(lines, "frames per chunk", header.framesPerChunk)) return false;
-	if (!GetHeaderValue(lines, "number of chunks", header.numberOfChunks)) return false;
-	if (!GetHeaderValue(lines, "even chunk size", header.evenChunkSize)) return false;
-	if (!GetHeaderValue(lines, "odd chunk size", header.oddChunkSize)) return false;
+	header.soundFormat = values[9];
+	header.sampleRate = values[10];
+	header.channels = values[11];
+	header.bitsPerSample = values[12];
 
-	if (!GetHeaderValue(lines, "offset to chunk cat", header.chunkCatalogOffset)) return false;
-	if (!GetHeaderValue(lines, "offset to sprite", header.spriteOffset)) return false;
-	if (!GetHeaderValue(lines, "size of sprite", header.spriteSize)) return false;
+	header.framesPerChunk = values[13];
+	header.numberOfChunks = values[14];
+	header.evenChunkSize = values[15];
+	header.oddChunkSize = values[16];
+
+	header.chunkCatalogOffset = values[17];
+	header.spriteOffset = values[18];
+	header.spriteSize = values[19];
 
 	return true;
 }
@@ -257,7 +248,8 @@ bool ReadChunkCatalog(std::ifstream& file, uint64_t catalogOffset, std::vector<R
 
 	std::string line;
 
-	while (std::getline(file, line))
+	//while (std::getline(file, line))
+	while (chunks.size() < header.numberOfChunks && std::getline(file, line))
 	{
 		if (line.empty())
 		{
@@ -502,15 +494,10 @@ bool DecodeMacroBlock(BitReader& reader, const CodeBook& codebook1, const CodeBo
 	return true;
 }
 
-bool DecodeSuperBlock(
-	BitReader& reader,
-	const CodeBook& codebook1,
-	const CodeBook& codebook2,
-	const CodeBook& codebook3,
-	int& codebookIndex,
-	uint32_t superblockIndex,
-	uint32_t frameFlags,
-	std::vector<uint16_t>& image)
+bool DecodeSuperBlock(BitReader& reader, const CodeBook& codebook1,
+			const CodeBook& codebook2, const CodeBook& codebook3,
+			int& codebookIndex, uint32_t superblockIndex,
+			uint32_t frameFlags, std::vector<uint16_t>& image)
 {
 	static const uint16_t maskMatrix[16] =
 	{
@@ -754,11 +741,14 @@ bool DecodeNextFrame()
 		return false;
 	}
 
-	// ������� � ���������� ����������
+	// проверка перехода к следующему видеоблоку
 	if (playbackFrameIndex >= playbackFrameCount)
 	{
+		// проверяем, не закончились ли кадры текущего блока
+		// если закончились, увеличиваем номер блока
 		playbackChunkIndex++;
 
+		// проверяем, не закончились ли сами видеоблоки
 		if (playbackChunkIndex >= playbackVideoChunks.size())
 		{
 			std::cout << "Playback finished!\n";
@@ -766,21 +756,27 @@ bool DecodeNextFrame()
 			return false;
 		}
 
+		// если следующий блок существует, загружаем его
 		playbackVideoData = playbackVideoChunks[playbackChunkIndex];
+		// сбрасываем позицию чтения
 		playbackFrameOffset = 0;
 		playbackFrameIndex = 0;
 
 		std::cout << "\nSwitching to video chunk " << playbackChunkIndex << "\n";
 	}
 
-	if (playbackFrameOffset + 8 > playbackVideoData.size())
-	{
-		playbackFinished = true;
-		return false;
-	}
-
+	// читаем заголовок кадра 4 + 4 байта
+	// первые 4 байта - флаги кадра
+	// дальше 4 байта - размер кадра
 	uint32_t frameFlags = ReadLE32(playbackVideoData.data() + playbackFrameOffset);
 	uint32_t frameSize = ReadLE32(playbackVideoData.data() + playbackFrameOffset + 4);
+
+	// frameFlags это набор битовых флагов, которые сообщают
+	// декодеру, какая информация присутствует в кадре
+	// например:
+	//  - нужно ли загружать первую кодовую книгу
+	//	- нужно ли загружать вторую кодовую книгу
+	//	- нужно ли загружать третью кодовую книгу
 
 	if (frameSize < 8 || frameSize > playbackVideoData.size() - playbackFrameOffset)
 	{
@@ -789,12 +785,35 @@ bool DecodeNextFrame()
 		return false;
 	}
 
+	// в формате Escape 124 информация о кодовых книгах и
+	// изображении упакована в биты; например, одно значение
+	// может занимать 4 бита, другое — 15 бит, поэтому
+	// BitReader — это класс, который позволяет читать данные
+	// из кадра по отдельным битам, а не только целыми байтами
 	BitReader reader(playbackVideoData.data() + playbackFrameOffset + 8, frameSize - 8);
 
+	// здесь устанавливается начальное значение индекса кодовой книги
+	// в процессе декодирования этот индекс используется функцией DecodeSuperBlock
 	playbackCodebookIndex = 1;
+
+	/*
+	
+	frameFlags Бит 	Кодовая книга
+	17				codebook1
+	18				codebook2
+	19				codebook3
+
+	// если бит 17 установлен в 1, значит, первая кодовая
+	// книга присутствует в текущем кадре и её нужно прочитать
+	// если бит равен 0, новую книгу читать не нужно —
+	// используется ранее сохранённая
+
+	*/
 
 	for (int i = 0; i < 3; i++)
 	{
+		// здесь i принимает значения 0, 1, 2, поэтому проверяются
+		// соответственно биты 17, 18 и 19.
 		if (frameFlags & (1u << (17 + i)))
 		{
 			uint32_t depth = 0;
@@ -802,6 +821,7 @@ bool DecodeNextFrame()
 
 			if (i == 2)
 			{
+				// прочитать 20 бит и записать результат в codebookSize
 				if (!reader.ReadBits(20, codebookSize) || codebookSize == 0)
 				{
 					playbackFinished = true;
@@ -842,6 +862,8 @@ bool DecodeNextFrame()
 	{
 		if (skip == -1)
 		{
+			// skipCount должен декодироваться не один раз для
+			// всего кадра, а отдельно для каждого суперблока из видеопотока
 			uint32_t skipCount = 0;
 
 			if (!DecodeSkipCount(reader, skipCount))
@@ -853,6 +875,7 @@ bool DecodeNextFrame()
 			skip = skipCount;
 		}
 
+		// skip == 0 значит суперблоков для пропуска нету
 		if (skip == 0)
 		{
 			if (!DecodeSuperBlock(reader, codebook1, codebook2, codebook3, playbackCodebookIndex, i, frameFlags, imageBuffer))
@@ -957,6 +980,16 @@ void ConvertRGB555ToBGR24(const std::vector<uint16_t>& source, uint8_t* destinat
 int main()
 {
 	std::ifstream file("CORE.RPL", std::ios::binary);
+	//std::ifstream file("ESCAPE.RPL", std::ios::binary);
+	//std::ifstream file("CAFE.RPL", std::ios::binary);
+	//std::ifstream file("CANYON.RPL", std::ios::binary);
+	//std::ifstream file("END.RPL", std::ios::binary);
+	//std::ifstream file("LIFT.RPL", std::ios::binary);
+	//std::ifstream file("MANSION.RPL", std::ios::binary);
+	//std::ifstream file("PRISON.RPL", std::ios::binary);
+	//std::ifstream file("PYRAMID.RPL", std::ios::binary);
+	//std::ifstream file("SNOW.RPL", std::ios::binary);
+	//std::ifstream file("VISION.RPL", std::ios::binary);
 
 	if (!file.is_open())
 	{
@@ -971,7 +1004,8 @@ int main()
 
 	std::cout << "File size: " << fileSize << " bytes\n\n";
 
-	RPLHeader header = {};
+	// вынес в глобальные переменные
+	//RPLHeader header = {};
 
 	if (!ReadHeader(file, header))
 	{
@@ -997,6 +1031,12 @@ int main()
 	VIDEO_WIDTH = header.width;
 	VIDEO_HEIGHT = header.height;
 
+	// в документации Escape 124 прямо указано,
+	// что суперблок имеет размер 8×8 пикселей;
+	// пример: ширина изображения 321 пиксель;
+	// первые 320 пикселей занимают 40 суперблоков;
+	// оставшийся 1 пиксель требует ещё одного суперблока
+	// поэтому +7 / 8
 	playbackSuperblockWidth = (VIDEO_WIDTH + 7) / 8;
 	playbackSuperblockHeight = (VIDEO_HEIGHT + 7) / 8;
 	playbackSuperblockCount = playbackSuperblockWidth * playbackSuperblockHeight;
@@ -1062,10 +1102,6 @@ int main()
 		std::cout << "WARNING: Header and catalog entry counts differ!\n";
 	}
 
-
-
-
-
 	playbackVideoChunks.clear();
 
 	for (size_t i = 0; i < header.numberOfChunks && i < chunks.size(); i++)
@@ -1091,128 +1127,21 @@ int main()
 		return 1;
 	}
 
-	std::vector<uint8_t> videoData = playbackVideoChunks[0];
-	playbackVideoData = videoData;
-
-
-	//------------------------------------------------
-	// step 1
-
-
-	uint32_t frameFlags = ReadLE32(videoData.data());
-	uint32_t frameSize = ReadLE32(videoData.data() + 4);
-
-	std::cout << "\nESCAPE 124 FRAME HEADER:\n";
-	std::cout << "Frame flags: 0x" << std::hex << std::uppercase << frameFlags << "\n";
-	std::cout << "Frame size: " << std::dec << frameSize << " bytes\n";
-
-	std::cout << "Codebook flags:\n";
-
-	for (int i = 0; i < 3; i++)
-	{
-		std::cout << "Codebook " << i << ": " << ((frameFlags >> (17 + i)) & 1) << "\n";
-	}
-
-
-	//------------------------------------------------
-	// step 2
-
-	//uint32_t frameSize = ReadLE32(videoData.data() + 4);
-	frameSize = ReadLE32(videoData.data() + 4);
-
-	if (frameSize < 8 || frameSize > videoData.size())
-	{
-		std::cout << "Invalid frame size!\n";
-		return 1;
-	}
-
-	BitReader bitReader(videoData.data() + 8, frameSize - 8);
-	
-	uint32_t depth1 = 0;
-	uint32_t depth2 = 0;
-	uint32_t size3 = 0;
-
-	if (!bitReader.ReadBits(4, depth1))
-	{
-		return 1;
-	}
-
-	codebook1.depth = depth1;
-
-	if (!UnpackCodebook(bitReader, 1u << depth1, codebook1))
-	{
-		return 1;
-	}
-
-	if (!bitReader.ReadBits(4, depth2))
-	{
-		return 1;
-	}
-
-	codebook2.depth = depth2;
-
-	if (!UnpackCodebook(bitReader, 1040u << depth2, codebook2))
-	{
-		return 1;
-	}
-
-	if (!bitReader.ReadBits(20, size3))
-	{
-		return 1;
-	}
-
-	uint32_t depth3 = 0;
-
-	while ((1u << depth3) < size3)
-	{
-		depth3++;
-	}
-
-	codebook3.depth = depth3;
-
-	if (!UnpackCodebook(bitReader, size3, codebook3))
-	{
-		return 1;
-	}
-
-	std::cout << "\nCODEBOOK DECODE SUCCESS!\n";
-
-	std::cout << "Codebook 1: " << codebook1.size << " entries\n";
-	std::cout << "Codebook 2: " << codebook2.size << " entries\n";
-	std::cout << "Codebook 3: " << codebook3.size << " entries\n";
-
-	std::cout << "Codebook 1 depth: " << codebook1.depth << "\n";
-	std::cout << "Codebook 2 depth: " << codebook2.depth << "\n";
-	std::cout << "Codebook 3 depth: " << codebook3.depth << "\n";
-
-	std::cout << "Bits consumed: " << bitReader.GetPosition() << "\n";
-	std::cout << "Bits remaining: " << (frameSize - 8) * 8 - bitReader.GetPosition() << "\n";
-	
-	
-	
-	uint32_t skipCount = 0;
-
-	if (!DecodeSkipCount(bitReader, skipCount))
-	{
-		std::cout << "Failed to decode skip count!\n";
-		return 1;
-	}
-
-	std::cout << "\nSUPERBLOCK DECODING:\n";
-	std::cout << "First skip count: " << skipCount << "\n";
-	std::cout << "Superblocks in frame: 1040\n";
-	std::cout << "Bits consumed: " << bitReader.GetPosition() << "\n";
-	std::cout << "Bits remaining: " << frameSize * 8 - 64 - bitReader.GetPosition() << "\n";
-	
+	// номер текущего видеоблока playbackVideoChunks
+	// вектор, содержащий видеоданные всех загруженных видеоблоков
+	playbackVideoData = playbackVideoChunks[0];
 
 	playbackChunkIndex = 0;
-	playbackFrameOffset = frameSize;
-	playbackFrameIndex = 1;
+	// это позиция(смещение) в массиве playbackVideoData, с которой начинается следующий кадр
+	playbackFrameOffset = 0;
+	// номер текущего кадра внутри видеоблока
+	playbackFrameIndex = 0;
+	// количество кадров, которые должны быть обработаны в текущем видеоблоке
 	playbackFrameCount = header.framesPerChunk;
 	playbackCodebookIndex = 1;
 	playbackFinished = false;
 
-	ConvertRGB555ToBGR24(imageBuffer, testImage.data());
+	std::cout << "\nSwitching to video chunk " << playbackChunkIndex << "\n";
 
 	WNDCLASSEX wc = {};
 	wc.cbSize = sizeof(WNDCLASSEX);
@@ -1229,8 +1158,8 @@ int main()
 	//int windowWidth = static_cast<int>(VIDEO_WIDTH) + 16;
 	//int windowHeight = static_cast<int>(VIDEO_HEIGHT) + 39;
 
-	int windowWidth = static_cast<int>(VIDEO_WIDTH) * 2;
-	int windowHeight = static_cast<int>(VIDEO_HEIGHT) * 2;
+	int windowWidth = static_cast<int>(VIDEO_WIDTH) * 3;
+	int windowHeight = static_cast<int>(VIDEO_HEIGHT) * 3;
 
 
 	hVideoWindow = CreateWindowEx(
